@@ -22,8 +22,10 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Toast
 import android.widget.TextView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -179,18 +181,40 @@ class MainActivity : Activity() {
 
     private fun videoItems(): List<MediaItem> {
         val ext = setOf("mp4", "mov", "mkv", "webm")
-        // كل وحدات التخزين (الداخلي + USB) + مجلد التطبيق الداخلي
-        val bases = getExternalFilesDirs(null).filterNotNull() + filesDir
-        val files = bases.flatMap { b ->
-            val dir = File(b, "aerial").apply { mkdirs() }
-            dir.listFiles { f -> f.extension.lowercase() in ext }?.toList() ?: emptyList()
+        val ext_dirs = getExternalFilesDirs(null).filterNotNull()
+        // 1) مجلد التطبيق الخاص: .../Android/data/<pkg>/files/aerial
+        val appDirs = ext_dirs.map { File(it, "aerial") } + File(filesDir, "aerial")
+        appDirs.forEach { it.mkdirs() }
+        // 2) مجلد Aerial في جذر كل وحدة تخزين (الداخلي + USB): /storage/XXXX/Aerial
+        val rootDirs = ext_dirs.mapNotNull {
+            val r = it.absolutePath.substringBefore("/Android/", "")
+            if (r.isEmpty()) null else File(r, "Aerial")
         }
+        val files = (appDirs + rootDirs).flatMap { d ->
+            d.listFiles { f -> f.extension.lowercase() in ext }?.toList() ?: emptyList()
+        }.distinctBy { it.absolutePath }
         val local = files.map { MediaItem.fromUri(Uri.fromFile(it)) }
         return (local + videoUrls.map { MediaItem.fromUri(it) }).shuffled()
     }
 
+    private var errorCount = 0
+
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = scheduleSkip()
+
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_READY) errorCount = 0
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val p = player ?: return
+            // تخطَّ الملف المعطوب أو غير المقروء (مع حد لتفادي حلقة لا نهائية)
+            if (++errorCount <= p.mediaItemCount) {
+                p.seekToNextMediaItem()
+                p.prepare()
+                p.play()
+            }
+        }
     }
 
     private val skipRunnable = Runnable {
@@ -206,7 +230,11 @@ class MainActivity : Activity() {
 
     private fun startPlayer() {
         val items = videoItems()
-        if (items.isEmpty()) return
+        if (items.isEmpty()) {
+            Toast.makeText(this, "لا توجد فيديوهات (مجلد Aerial)", Toast.LENGTH_LONG).show()
+            return
+        }
+        errorCount = 0
         val p = ExoPlayer.Builder(this).build()
         // حد أقصى 1080p ليناسب الأجهزة الضعيفة
         p.trackSelectionParameters =
