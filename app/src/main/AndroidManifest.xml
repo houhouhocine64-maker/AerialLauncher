@@ -24,7 +24,6 @@
     <application
         android:label="Aerial Launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
-        android:supportsRtl="true"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true">
         <activity
