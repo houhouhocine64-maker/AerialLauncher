@@ -185,8 +185,8 @@ class MainActivity : Activity() {
     // شريط دوّار: يُفعَّل فقط إذا لم تكفِ العناصر لملء الشاشة
     private var loop = false
     private var loopBase = 0
-    private fun itemCount() = shown.size + 1          // +1 = زر الإضافة
-    private fun absPos(idx: Int) = if (loop) loopBase + idx else idx
+    private fun slotCount(): Int = shown.size + 1          // +1 = زر الإضافة
+    private fun absPos(idx: Int): Int = if (loop) loopBase + idx else idx
 
     private fun glass(focused: Boolean) = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
@@ -195,7 +195,7 @@ class MainActivity : Activity() {
     }
 
     private val adapter = object : RecyclerView.Adapter<Holder>() {
-        override fun getItemCount() = if (loop) Int.MAX_VALUE else itemCount()
+        override fun getItemCount(): Int = if (loop) Int.MAX_VALUE else slotCount()
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = this@MainActivity
@@ -246,7 +246,7 @@ class MainActivity : Activity() {
         }
 
         override fun onBindViewHolder(h: Holder, position: Int) {
-            val idx = position % itemCount()
+            val idx = position % slotCount()
             if (idx == shown.size) {      // زر +
                 h.img.setImageResource(R.drawable.ic_plus)
                 h.txt.text = s("add")
@@ -655,7 +655,7 @@ class MainActivity : Activity() {
         )
         allApps = sorted
         shown = sorted.filter { it.pkg !in hidden }
-        val n = itemCount()
+        val n = slotCount()
         val total = n * (labelW + gapPx)
         loop = total > resources.displayMetrics.widthPixels - (u * 8f).toInt()
         loopBase = if (loop) { val mid = Int.MAX_VALUE / 2; mid - mid % n } else 0
