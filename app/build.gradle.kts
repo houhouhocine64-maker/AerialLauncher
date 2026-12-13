@@ -6,6 +6,14 @@ plugins {
 android {
     namespace = "com.example.aeriallauncher"
     compileSdk = 34
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     defaultConfig {
         applicationId = "com.example.aeriallauncher"
         minSdk = 21
