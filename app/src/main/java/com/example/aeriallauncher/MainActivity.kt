@@ -9,11 +9,18 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
+import android.text.format.DateFormat
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -22,8 +29,9 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Toast
+import android.widget.TextClock
 import android.widget.TextView
+import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -33,6 +41,7 @@ import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.io.File
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -45,54 +54,88 @@ class MainActivity : Activity() {
     private class Holder(val root: LinearLayout, val img: ImageView, val txt: TextView) :
         RecyclerView.ViewHolder(root)
 
-    // خيارات الإعدادات
+    // ---------- خيارات الإعدادات ----------
     private val intervalLabels = arrayOf("حتى نهاية الفيديو", "15 ثانية", "30 ثانية", "دقيقة واحدة", "دقيقتان", "5 دقائق", "10 دقائق")
     private val intervalValues = intArrayOf(0, 15, 30, 60, 120, 300, 600)
+    private val brightLabels = arrayOf("100%", "80%", "60%", "40%", "25%")
+    private val brightValues = intArrayOf(100, 80, 60, 40, 25)
+    private val musicLabels = arrayOf("تشغيل", "إيقاف")
+    private val musicValues = intArrayOf(1, 0)
+    private val volLabels = arrayOf("10%", "25%", "40%", "60%", "80%")
+    private val volValues = intArrayOf(10, 25, 40, 60, 80)
     private val hideLabels = arrayOf("معطّل", "5 ثوانٍ", "10 ثوانٍ", "30 ثانية", "دقيقة")
     private val hideValues = intArrayOf(0, 5, 10, 30, 60)
-    private val clockLabels = arrayOf("يمين", "يسار", "إخفاء")
+    private val clockLabels = arrayOf("يمين", "يسار", "إخفاء الساعة والتاريخ")
     private val clockValues = intArrayOf(0, 1, 2)
 
+    private val videoExt = setOf("mp4", "mov", "mkv", "webm")
+    private val audioExt = setOf("mp3", "m4a", "aac", "ogg", "opus", "flac", "wav")
+
+    // ---------- عناصر الواجهة ----------
     private lateinit var playerView: PlayerView
     private lateinit var recycler: RecyclerView
-    private lateinit var clock: View
+    private lateinit var dim: View
+    private lateinit var topbar: LinearLayout
+    private lateinit var wifi: ImageView
+    private lateinit var gear: ImageView
+    private lateinit var clockBox: View
+    private lateinit var clock: TextClock
+    private lateinit var dateView: TextClock
     private lateinit var prefs: SharedPreferences
     private val handler = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
+    private var music: ExoPlayer? = null
     private var allApps: List<AppInfo> = emptyList()
     private var shown: List<AppInfo> = emptyList()
     private var rowHidden = false
 
+    // 1% من ارتفاع الشاشة بالبكسل: كل الأحجام والمسافات نسبية له
+    private var u = 10f
+    private val iconPx get() = (u * 9.5f).toInt()
+    private val gapPx get() = (u * 2.2f).toInt()
+    private val labelW get() = (iconPx * 1.45f).toInt()
+
+    private fun glass(focused: Boolean) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(if (focused) 0x55FFFFFF else 0x2EFFFFFF)
+        setStroke(maxOf(2, (u * 0.25f).toInt()), if (focused) 0xCCFFFFFF.toInt() else 0x55FFFFFF)
+    }
+
     private val adapter = object : RecyclerView.Adapter<Holder>() {
-        override fun getItemCount() = shown.size + 1   // +1 = زر الإعدادات
+        override fun getItemCount() = shown.size
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = this@MainActivity
             val root = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                layoutParams = RecyclerView.LayoutParams(dp(140), ViewGroup.LayoutParams.WRAP_CONTENT)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = RecyclerView.LayoutParams(labelW, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { setMargins(gapPx / 2, 0, gapPx / 2, 0) }
                 isFocusable = true
                 isClickable = true
-                alpha = 0.75f
-                setOnFocusChangeListener { v, has ->
-                    val s = if (has) 1.2f else 1f
-                    v.animate().scaleX(s).scaleY(s).alpha(if (has) 1f else 0.75f)
-                        .setDuration(120).start()
-                }
+                alpha = 0.9f
             }
             val img = ImageView(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(120), dp(68))
+                layoutParams = LinearLayout.LayoutParams(iconPx, iconPx)
                 scaleType = ImageView.ScaleType.FIT_CENTER
+                val p = (iconPx * 0.2f).toInt()
+                setPadding(p, p, p, p)
+                background = glass(false)
             }
             val txt = TextView(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(labelW, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = (u * 1.0f).toInt() }
                 setTextColor(Color.WHITE)
-                textSize = 13f
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, u * 2.2f)
+                setShadowLayer(8f, 0f, 2f, 0xAA000000.toInt())
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
+            }
+            root.setOnFocusChangeListener { v, has ->
+                val s = if (has) 1.15f else 1f
+                v.animate().scaleX(s).scaleY(s).alpha(if (has) 1f else 0.9f).setDuration(120).start()
+                img.background = glass(has)
             }
             root.addView(img)
             root.addView(txt)
@@ -100,16 +143,7 @@ class MainActivity : Activity() {
         }
 
         override fun onBindViewHolder(h: Holder, position: Int) {
-            if (position == shown.size) {
-                h.img.setImageDrawable(getDrawable(android.R.drawable.ic_menu_manage))
-                h.img.setColorFilter(Color.WHITE)
-                h.txt.text = "الإعدادات"
-                h.root.setOnClickListener { settingsMenu() }
-                h.root.setOnLongClickListener(null)
-                return
-            }
             val app = shown[position]
-            h.img.clearColorFilter()
             h.img.setImageDrawable(app.icon)
             h.txt.text = app.label
             h.root.setOnClickListener {
@@ -123,7 +157,17 @@ class MainActivity : Activity() {
         override fun onReceive(c: Context?, i: Intent?) = reloadApps()
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private val nets = HashSet<Network>()
+    private val netCb = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread { nets.add(network); updateWifi() }
+        }
+        override fun onLost(network: Network) {
+            runOnUiThread { nets.remove(network); updateWifi() }
+        }
+    }
+
+    private fun updateWifi() { wifi.alpha = if (nets.isEmpty()) 0.3f else 1f }
 
     // ---------------- دورة حياة النشاط ----------------
 
@@ -131,15 +175,55 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("launcher", MODE_PRIVATE)
+        u = resources.displayMetrics.heightPixels / 100f
         setContentView(R.layout.activity_main)
+
         playerView = findViewById(R.id.player)
         playerView.useController = false
         playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        dim = findViewById(R.id.dim)
+        topbar = findViewById(R.id.topbar)
+        wifi = findViewById(R.id.wifi)
+        gear = findViewById(R.id.gear)
+        clockBox = findViewById(R.id.clockBox)
         clock = findViewById(R.id.clock)
+        dateView = findViewById(R.id.date)
         recycler = findViewById(R.id.apps)
+
+        setupSizes()
+        setupTopIcons()
+
         recycler.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         recycler.adapter = adapter
         applyClock()
+        applyDim()
+    }
+
+    private fun setupSizes() {
+        val ic = (u * 4.4f).toInt()
+        val pad = (ic * 0.14f).toInt()
+        wifi.layoutParams = LinearLayout.LayoutParams(ic, ic)
+        wifi.setPadding(pad, pad, pad, pad)
+        gear.layoutParams = LinearLayout.LayoutParams(ic, ic).apply { setMargins((u * 0.8f).toInt(), 0, (u * 1.6f).toInt(), 0) }
+        gear.setPadding(pad, pad, pad, pad)
+        clock.setTextSize(TypedValue.COMPLEX_UNIT_PX, u * 5.2f)
+        dateView.setTextSize(TypedValue.COMPLEX_UNIT_PX, u * 2.4f)
+        val m = (u * 3.5f).toInt()
+        (topbar.layoutParams as FrameLayout.LayoutParams).setMargins(m, m, m, m)
+        recycler.setPadding((u * 4f).toInt(), (u * 3f).toInt(), (u * 4f).toInt(), (u * 3.5f).toInt())
+        recycler.clipToPadding = false
+        recycler.clipChildren = false
+    }
+
+    private fun setupTopIcons() {
+        wifi.setImageResource(R.drawable.ic_wifi)
+        gear.setImageResource(R.drawable.ic_gear)
+        if (gear.drawable == null) gear.setImageResource(android.R.drawable.ic_menu_manage)
+        gear.setOnClickListener { settingsMenu() }
+        gear.setOnFocusChangeListener { v, has ->
+            val s = if (has) 1.35f else 1f
+            v.animate().scaleX(s).scaleY(s).alpha(if (has) 1f else 0.85f).setDuration(120).start()
+        }
     }
 
     override fun onStart() {
@@ -147,7 +231,11 @@ class MainActivity : Activity() {
         rowHidden = false
         recycler.visibility = View.VISIBLE
         recycler.alpha = 1f
+        applyDateFormat()
+        applyClock()
+        applyDim()
         startPlayer()
+        startMusic()
         reloadApps()
         scheduleHide()
         val f = IntentFilter().apply {
@@ -156,13 +244,26 @@ class MainActivity : Activity() {
             addDataScheme("package")
         }
         registerReceiver(pkgReceiver, f)
+        nets.clear()
+        updateWifi()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+                netCb
+            )
+        } catch (_: Exception) { }
     }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(pkgReceiver)
+        try {
+            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(netCb)
+        } catch (_: Exception) { }
         stopPlayer()
+        stopMusic()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -172,6 +273,13 @@ class MainActivity : Activity() {
         if (e.action == KeyEvent.ACTION_DOWN) {
             if (e.keyCode == KeyEvent.KEYCODE_MENU) { settingsMenu(); return true }
             if (rowHidden) { showRow(); scheduleHide(); return true }
+            // التنقل بين الشريط (أسفل) وأيقونة الإعدادات (أعلى)
+            if (e.keyCode == KeyEvent.KEYCODE_DPAD_UP && recycler.hasFocus()) {
+                gear.requestFocus(); scheduleHide(); return true
+            }
+            if (e.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && gear.isFocused) {
+                recycler.getChildAt(0)?.requestFocus(); scheduleHide(); return true
+            }
         }
         scheduleHide()
         return super.dispatchKeyEvent(e)
@@ -179,25 +287,28 @@ class MainActivity : Activity() {
 
     // ---------------- الفيديو ----------------
 
-    private fun videoItems(): List<MediaItem> {
-        val ext = setOf("mp4", "mov", "mkv", "webm")
-        val ext_dirs = getExternalFilesDirs(null).filterNotNull()
+    private fun mediaDirs(): List<File> {
+        val ext = getExternalFilesDirs(null).filterNotNull()
         // 1) مجلد التطبيق الخاص: .../Android/data/<pkg>/files/aerial
-        val appDirs = ext_dirs.map { File(it, "aerial") } + File(filesDir, "aerial")
+        val appDirs = ext.map { File(it, "aerial") } + File(filesDir, "aerial")
         appDirs.forEach { it.mkdirs() }
         // 2) مجلد Aerial في جذر كل وحدة تخزين (الداخلي + USB): /storage/XXXX/Aerial
-        val rootDirs = ext_dirs.mapNotNull {
+        val rootDirs = ext.mapNotNull {
             val r = it.absolutePath.substringBefore("/Android/", "")
             if (r.isEmpty()) null else File(r, "Aerial")
         }
-        val files = (appDirs + rootDirs).flatMap { d ->
-            d.listFiles { f -> f.extension.lowercase() in ext }?.toList() ?: emptyList()
-        }.distinctBy { it.absolutePath }
-        val local = files.map { MediaItem.fromUri(Uri.fromFile(it)) }
-        return (local + videoUrls.map { MediaItem.fromUri(it) }).shuffled()
+        return appDirs + rootDirs
     }
 
-    private var errorCount = 0
+    private fun filesIn(dirs: List<File>, exts: Set<String>): List<File> =
+        dirs.flatMap { d ->
+            d.listFiles { f -> f.isFile && f.extension.lowercase() in exts }?.toList() ?: emptyList()
+        }.distinctBy { it.absolutePath }
+
+    private fun videoItems(): List<MediaItem> {
+        val local = filesIn(mediaDirs(), videoExt).map { MediaItem.fromUri(Uri.fromFile(it)) }
+        return (local + videoUrls.map { MediaItem.fromUri(it) }).shuffled()
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = scheduleSkip()
@@ -216,6 +327,7 @@ class MainActivity : Activity() {
             }
         }
     }
+    private var errorCount = 0
 
     private val skipRunnable = Runnable {
         player?.seekToNextMediaItem()
@@ -255,6 +367,50 @@ class MainActivity : Activity() {
         player?.removeListener(playerListener)
         player?.release()
         player = null
+    }
+
+    // ---------------- الموسيقى ----------------
+
+    private var musicErrors = 0
+    private val musicListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_READY) musicErrors = 0
+        }
+        override fun onPlayerError(error: PlaybackException) {
+            val m = music ?: return
+            if (++musicErrors <= m.mediaItemCount) {
+                m.seekToNextMediaItem()
+                m.prepare()
+                m.play()
+            }
+        }
+    }
+
+    // الموسيقى: ملفات صوت داخل Aerial/Music (أو Aerial نفسه)
+    private fun startMusic() {
+        if (prefs.getInt("music", 1) == 0) return
+        val dirs = mediaDirs().flatMap { listOf(it, File(it, "Music")) }
+        val items = filesIn(dirs, audioExt).map { MediaItem.fromUri(Uri.fromFile(it)) }.shuffled()
+        if (items.isEmpty()) return
+        musicErrors = 0
+        val m = ExoPlayer.Builder(this).build()
+        m.repeatMode = Player.REPEAT_MODE_ALL
+        m.volume = prefs.getInt("mvol", 40) / 100f
+        m.addListener(musicListener)
+        m.setMediaItems(items)
+        m.prepare()
+        m.playWhenReady = true
+        music = m
+    }
+
+    private fun stopMusic() {
+        music?.removeListener(musicListener)
+        music?.release()
+        music = null
+    }
+
+    private fun applyDim() {
+        dim.alpha = 1f - prefs.getInt("bright", 100) / 100f
     }
 
     // ---------------- التطبيقات ----------------
@@ -351,29 +507,39 @@ class MainActivity : Activity() {
     private fun settingsMenu() {
         val items = arrayOf(
             "مدة تغيير الخلفية: " + cur("interval", 0, intervalLabels, intervalValues),
+            "سطوع الخلفية: " + cur("bright", 100, brightLabels, brightValues),
+            "الموسيقى: " + cur("music", 1, musicLabels, musicValues),
+            "مستوى صوت الموسيقى: " + cur("mvol", 40, volLabels, volValues),
             "إخفاء الشريط تلقائياً: " + cur("autohide", 0, hideLabels, hideValues),
-            "الساعة: " + cur("clock", 0, clockLabels, clockValues),
+            "الساعة والتاريخ: " + cur("clock", 0, clockLabels, clockValues),
             "إدارة التطبيقات (إظهار/إخفاء)",
             "إعادة الترتيب الافتراضي للتطبيقات",
             "تخطي الفيديو الحالي",
+            "الأغنية التالية",
             "إغلاق"
         )
         AlertDialog.Builder(this).setTitle("إعدادات اللانشر").setItems(items) { _, w ->
             when (w) {
-                0 -> pick("مدة تغيير الخلفية", intervalLabels, intervalValues, "interval") { scheduleSkip() }
-                1 -> pick("إخفاء الشريط تلقائياً", hideLabels, hideValues, "autohide") { scheduleHide() }
-                2 -> pick("الساعة", clockLabels, clockValues, "clock") { applyClock() }
-                3 -> manageApps()
-                4 -> { prefs.edit().remove("order").apply(); applyList() }
-                5 -> { player?.seekToNextMediaItem(); scheduleSkip() }
+                0 -> pick("مدة تغيير الخلفية", intervalLabels, intervalValues, "interval", 0) { scheduleSkip() }
+                1 -> pick("سطوع الخلفية", brightLabels, brightValues, "bright", 100) { applyDim() }
+                2 -> pick("الموسيقى", musicLabels, musicValues, "music", 1) { stopMusic(); startMusic() }
+                3 -> pick("مستوى صوت الموسيقى", volLabels, volValues, "mvol", 40) {
+                    music?.volume = prefs.getInt("mvol", 40) / 100f
+                }
+                4 -> pick("إخفاء الشريط تلقائياً", hideLabels, hideValues, "autohide", 0) { scheduleHide() }
+                5 -> pick("الساعة والتاريخ", clockLabels, clockValues, "clock", 0) { applyClock() }
+                6 -> manageApps()
+                7 -> { prefs.edit().remove("order").apply(); applyList() }
+                8 -> { player?.seekToNextMediaItem(); scheduleSkip() }
+                9 -> music?.seekToNextMediaItem()
             }
         }.show()
     }
 
     private fun pick(
-        title: String, labels: Array<String>, values: IntArray, key: String, after: () -> Unit
+        title: String, labels: Array<String>, values: IntArray, key: String, def: Int, after: () -> Unit
     ) {
-        val curIdx = values.indexOf(prefs.getInt(key, 0)).coerceAtLeast(0)
+        val curIdx = values.indexOf(prefs.getInt(key, def)).coerceAtLeast(0)
         AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels, curIdx) { d, which ->
             prefs.edit().putInt(key, values[which]).apply()
             d.dismiss()
@@ -397,18 +563,21 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------------- الساعة وإخفاء الشريط ----------------
+    // ---------------- الساعة والتاريخ وإخفاء الشريط ----------------
+
+    // التاريخ حسب لغة النظام (اليوم + الرقم + الشهر)
+    private fun applyDateFormat() {
+        val pat = DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEdMMMM")
+        dateView.format12Hour = pat
+        dateView.format24Hour = pat
+    }
 
     private fun applyClock() {
         val mode = prefs.getInt("clock", 0)
-        if (mode == 2) {
-            clock.visibility = View.GONE
-            return
-        }
-        clock.visibility = View.VISIBLE
-        val lp = clock.layoutParams as FrameLayout.LayoutParams
+        clockBox.visibility = if (mode == 2) View.GONE else View.VISIBLE
+        val lp = topbar.layoutParams as FrameLayout.LayoutParams
         lp.gravity = Gravity.TOP or (if (mode == 1) Gravity.LEFT else Gravity.RIGHT)
-        clock.layoutParams = lp
+        topbar.layoutParams = lp
     }
 
     private val hideRunnable = Runnable { hideRow() }
