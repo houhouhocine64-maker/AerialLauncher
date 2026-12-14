@@ -1,5 +1,6 @@
 package com.example.aeriallauncher
 
+import android.Manifest
 import android.app.Activity
 import android.app.Dialog
 import android.content.BroadcastReceiver
@@ -7,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -16,6 +18,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -101,12 +104,20 @@ class MainActivity : Activity() {
         "move_right" to arrayOf("نقل لليمين", "Déplacer à droite", "Move right"),
         "hide" to arrayOf("إخفاء", "Masquer", "Hide"),
         "add" to arrayOf("إضافة", "Ajouter", "Add"),
-        "no_videos" to arrayOf("لا توجد فيديوهات (مجلد Aerial)", "Aucune vidéo (dossier Aerial)", "No videos (Aerial folder)"),
-        "no_music" to arrayOf("لا توجد موسيقى (Aerial/Music)", "Aucune musique (Aerial/Music)", "No music (Aerial/Music)"),
+        "no_videos" to arrayOf("لا توجد فيديوهات — ضعها في مجلد Aerial", "Aucune vidéo — placez-les dans le dossier Aerial", "No videos — put them in the Aerial folder"),
+        "no_music" to arrayOf("لا توجد موسيقى — ضعها في Aerial/Music", "Aucune musique — placez-la dans Aerial/Music", "No music — put it in Aerial/Music"),
         "exported" to arrayOf("تم التصدير: ", "Exporté : ", "Exported: "),
         "imported" to arrayOf("تم استيراد الإعدادات", "Réglages importés", "Settings imported"),
         "failed" to arrayOf("تعذّرت العملية: ", "Échec : ", "Failed: "),
-        "sys_fail" to arrayOf("تعذّر فتح إعدادات النظام", "Impossible d'ouvrir les réglages système", "Cannot open system settings")
+        "sys_fail" to arrayOf("تعذّر فتح إعدادات النظام", "Impossible d'ouvrir les réglages système", "Cannot open system settings"),
+        "perm_title" to arrayOf("صلاحية الوصول إلى الملفات", "Accès aux fichiers", "File access"),
+        "perm_msg" to arrayOf("لقراءة الفيديوهات والموسيقى من مجلد Aerial يحتاج اللانشر إلى صلاحية الوصول إلى الملفات.", "Pour lire les vidéos et la musique du dossier Aerial, le lanceur a besoin de l'accès aux fichiers.", "To read videos and music from the Aerial folder, the launcher needs file access."),
+        "perm_grant" to arrayOf("منح الصلاحية", "Accorder l'accès", "Grant access"),
+        "perm_later" to arrayOf("لاحقاً", "Plus tard", "Later"),
+        "perm_row" to arrayOf("صلاحية الملفات", "Accès aux fichiers", "File access"),
+        "perm_ok" to arrayOf("ممنوحة", "Accordé", "Granted"),
+        "perm_no" to arrayOf("غير ممنوحة", "Non accordé", "Not granted"),
+        "perm_fail" to arrayOf("تعذّر فتح شاشة الصلاحية، راجع README (adb)", "Impossible d'ouvrir l'écran, voir le README (adb)", "Cannot open the permission screen, see README (adb)")
     )
 
     // 0 عربي، 1 فرنسي، 2 إنجليزي (تلقائي = لغة النظام)
@@ -371,6 +382,10 @@ class MainActivity : Activity() {
         if (prefs.getInt("musicmode", 0) == 0) startMusic()   // تلقائي
         reloadApps()
         scheduleHide()
+        if (!hasFileAccess() && !prefs.getBoolean("permshown", false)) {
+            prefs.edit().putBoolean("permshown", true).apply()
+            recycler.postDelayed({ showPermDialog() }, 700)
+        }
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
@@ -861,6 +876,9 @@ class MainActivity : Activity() {
             act(R.drawable.ic_lang, s("lang"), curLabel("lang", 0, langValues, langLabels())) {
                 pick(s("lang"), langLabels(), langValues, "lang", 0) { updateDate() }
             }
+            act(R.drawable.ic_folder, s("perm_row"), if (hasFileAccess()) s("perm_ok") else s("perm_no")) {
+                requestFileAccess()
+            }
             act(R.drawable.ic_apps, s("apps"), null) { manageApps() }
             act(R.drawable.ic_reset, s("reset_order"), null) {
                 prefs.edit().remove("order").apply()
@@ -891,6 +909,52 @@ class MainActivity : Activity() {
                 recycler.scrollToPosition(absPos(0))
             }
             addRow(list, R.drawable.ic_close, null, s("cancel"), null) { dlg.dismiss() }
+        }
+    }
+
+    // ---------------- صلاحية الوصول إلى الملفات ----------------
+
+    private fun hasFileAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else if (Build.VERSION.SDK_INT >= 23)
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        else true
+
+    private fun tryStart(i: Intent): Boolean = try {
+        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+    } catch (_: Exception) { false }
+
+    private fun requestFileAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val pkg = Uri.parse("package:$packageName")
+            if (tryStart(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg))) return
+            if (tryStart(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))) return
+            if (tryStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg))) return
+            Toast.makeText(this, s("perm_fail"), Toast.LENGTH_LONG).show()
+        } else if (Build.VERSION.SDK_INT >= 23) {
+            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 1)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // أعد قراءة الفيديوهات والموسيقى بعد منح الصلاحية
+        stopPlayer(); stopMusic()
+        startPlayer()
+        if (prefs.getInt("musicmode", 0) == 0) startMusic()
+    }
+
+    private fun showPermDialog() {
+        if (isFinishing || hasFileAccess()) return
+        glassDialog(s("perm_title"), 1) { list, dlg ->
+            list.addView(TextView(this).apply {
+                text = s("perm_msg")
+                setTextColor(0xCCFFFFFF.toInt())
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, u * 2.2f)
+                setPadding((u * 1.4f).toInt(), 0, (u * 1.4f).toInt(), (u * 1.4f).toInt())
+            })
+            addRow(list, R.drawable.ic_folder, null, s("perm_grant"), null) { dlg.dismiss(); requestFileAccess() }
+            addRow(list, R.drawable.ic_close, null, s("perm_later"), null) { dlg.dismiss() }
         }
     }
 
